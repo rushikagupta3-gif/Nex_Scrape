@@ -34,6 +34,15 @@ root.title("SecureApp")
 root.configure(bg=BG)
 root.resizable(False, False)
 
+# Block macOS from opening URLs in ANY Text widget across the whole app
+root.bind_class("Text", "<Meta-Button-1>",    lambda e: "break")
+root.bind_class("Text", "<Control-Button-1>", lambda e: "break")
+root.bind_class("Text", "<Double-Button-1>",  lambda e: "break")
+
+def _no_url(s):
+    """Insert a zero-width space after :// so macOS stops detecting URLs."""
+    return s.replace("://", "://​")
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def clear_frame():
     for w in root.winfo_children():
@@ -181,24 +190,54 @@ def show_url_submit(username):
     center_window(LOGIN_GEOMETRY)
     frame = tk.Frame(root, bg=BG, padx=44, pady=10)
     frame.pack(expand=True, fill="both")
-    title_block(frame, "🌐  URL Scraper", "Submit website URLs")
+    title_block(frame, "🌐  Website Content Scraper", "Submit website URLs")
     tk.Label(frame, text=f"Logged in as: {username}", bg=BG,
              fg=FG_MUTED, font=("Arial", 10)).pack(anchor="w", pady=(0,14))
     label(frame, "Website URLs  (one per line)")
-    url_box = tk.Text(frame, bg=ENTRY_BG, fg=FG, insertbackground=FG,
+
+    # Zero-width space inserted into http so macOS doesn't detect as a link
+    _ZW = "​"
+    def _mangle(text):
+        return text.replace("http", "ht" + _ZW + "tp")
+    def _unmangle(text):
+        return text.replace("ht" + _ZW + "tp", "http")
+
+    url_border = tk.Frame(frame, bg=ENTRY_BORDER)
+    url_border.pack(fill="x", pady=(0, 8))
+    url_box = tk.Text(url_border, bg=ENTRY_BG, fg=FG, insertbackground=FG,
                       relief="flat", font=("Arial", 11),
                       height=8, bd=0, padx=10, pady=10)
-    url_box.pack(fill="x", pady=(0, 8))
+    url_box.pack(fill="x", padx=1, pady=1)
+
+    # Intercept paste — mangle URLs before inserting so macOS won't open them
+    # Use a flag to prevent <<Paste>> and <Command-v> both firing at once
+    _pasting = [False]
+    def _handle_paste(event):
+        if _pasting[0]:
+            return "break"
+        _pasting[0] = True
+        try:
+            text = url_box.clipboard_get()
+            url_box.insert(tk.INSERT, _mangle(text))
+        except Exception:
+            pass
+        url_box.after(50, lambda: _pasting.__setitem__(0, False))
+        return "break"
+    url_box.bind("<<Paste>>",   _handle_paste)
+    url_box.bind("<Command-v>", _handle_paste)
+
     status = tk.Label(frame, text="", bg=BG, fg=FG_MUTED, font=("Arial", 9))
     status.pack(anchor="w")
+
+    pattern = re.compile(
+        r"^(https?://)?(([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(/\S*)?$")
+
     def submit():
-        raw  = url_box.get("1.0", "end-1c").splitlines()
+        raw  = _unmangle(url_box.get("1.0", "end-1c")).splitlines()
         urls = list(dict.fromkeys([u.strip() for u in raw if u.strip()]))
         if not urls:
             messagebox.showwarning("Missing URL", "Please enter at least one URL.")
             return
-        pattern = re.compile(
-            r"^(https?://)?(([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(/\S*)?$")
         valid = []
         for u in urls:
             if not pattern.match(u):
@@ -209,7 +248,7 @@ def show_url_submit(username):
             valid.append(u)
         status.config(text="✅ URLs verified — loading...", fg=SUCCESS_FG)
         root.after(800, lambda: show_bulk_scrape_dashboard(valid))
-    button(frame, "Submit URL", submit, top_pad=8)
+    button(frame, "Submit URLs", submit, top_pad=8)
     divider(frame)
     button(frame, "← Logout", show_login, bg=BTN_NEUTRAL, top_pad=2)
 
@@ -279,8 +318,70 @@ def show_bulk_scrape_dashboard(urls):
 
     footer = tk.Frame(outer, bg=BG, padx=24, pady=10)
     footer.pack(fill="x", side="bottom")
+
+    def export_csv():
+        import csv, os
+        from datetime import datetime as dt
+        os.makedirs("downloads", exist_ok=True)
+        fn = f"downloads/scrape_{dt.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        docs = list(scraped_collection.find(
+            {}, {"_id": 0, "html": 0, "markdown": 0,
+                 "header_html": 0, "body_html": 0, "footer_html": 0}
+        ).sort("scraped_at", -1).limit(500))
+        if not docs:
+            messagebox.showinfo("Export", "No scraped data in DB yet.")
+            return
+        with open(fn, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=docs[0].keys())
+            writer.writeheader()
+            for d in docs:
+                d["headings"]   = " | ".join(d.get("headings",   []))
+                d["paragraphs"] = " | ".join(d.get("paragraphs", []))
+                d["links"]      = " | ".join(d.get("links",      []))
+                d["images"]     = " | ".join(d.get("images",     []))
+                writer.writerow(d)
+        messagebox.showinfo("✅ Exported", f"Saved {len(docs)} rows to:\n{fn}")
+
+    def export_excel():
+        import openpyxl, os
+        from datetime import datetime as dt
+        os.makedirs("downloads", exist_ok=True)
+        fn = f"downloads/scrape_{dt.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+        docs = list(scraped_collection.find(
+            {}, {"_id": 0, "html": 0, "markdown": 0,
+                 "header_html": 0, "body_html": 0, "footer_html": 0}
+        ).sort("scraped_at", -1).limit(500))
+        if not docs:
+            messagebox.showinfo("Export", "No scraped data in DB yet.")
+            return
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Scraped Data"
+        headers = list(docs[0].keys())
+        ws.append(headers)
+        for d in docs:
+            row = []
+            for k in headers:
+                v = d.get(k, "")
+                if isinstance(v, list): v = " | ".join(str(x) for x in v)
+                row.append(str(v) if v else "")
+            ws.append(row)
+        # Auto-width columns
+        for col in ws.columns:
+            max_len = max((len(str(c.value or "")) for c in col), default=10)
+            ws.column_dimensions[col[0].column_letter].width = min(max_len + 2, 60)
+        wb.save(fn)
+        messagebox.showinfo("✅ Exported", f"Saved {len(docs)} rows to:\n{fn}")
+
+    btn_row = tk.Frame(footer, bg=BG)
+    btn_row.pack(fill="x", pady=(0, 4))
+    btn_row.columnconfigure(0, weight=1)
+    btn_row.columnconfigure(1, weight=1)
+    action_button(btn_row, "📊  Export CSV",   export_csv,   bg="#1a3a1a").grid(row=0, column=0, sticky="ew", padx=(0,3))
+    action_button(btn_row, "📗  Export Excel", export_excel, bg="#1a2e1a").grid(row=0, column=1, sticky="ew", padx=(3,0))
+
     button(footer, "← Back to URL",
-           lambda: show_url_submit(session_user), bg=BTN_NEUTRAL, top_pad=0)
+           lambda: show_url_submit(session_user), bg=BTN_NEUTRAL, top_pad=4)
     button(footer, "Logout", show_login, bg=BTN_DANGER, top_pad=4)
 
     def _write(text, tag=""):
@@ -325,7 +426,9 @@ def show_bulk_scrape_dashboard(urls):
 
         for i, url in enumerate(urls):
             w(f"\n[{i+1}/{total}] ", "muted")
-            w(f"Scraping: {url}\n", "info")
+            from urllib.parse import urlparse as _up
+            host = _up(url).netloc or url
+            w(f"Scraping: {host}\n", "info")
             data = scrape_website(url)
 
             if data["success"]:
@@ -410,7 +513,7 @@ def show_scrape_dashboard(url):
     header.grid(row=0, column=0, sticky="ew", pady=(0,6))
     tk.Label(header, text="🕷️  Scraping Dashboard", bg=BG, fg=ACCENT,
              font=("Arial", 18, "bold"), anchor="w").pack(fill="x")
-    tk.Label(header, text=truncate(url, 50), bg=BG, fg=FG_MUTED,
+    tk.Label(header, text=truncate(urlparse(url).netloc or url, 50), bg=BG, fg=FG_MUTED,
              font=("Arial", 9), anchor="w").pack(fill="x", pady=(2,0))
 
     stats = tk.Frame(frame, bg=BG)
@@ -471,7 +574,7 @@ def show_scrape_dashboard(url):
                   ("\n\n".join(data["paragraphs"]) or "None found."))
 
     def scrape_links():
-        show_data("🔗  LINKS\n\n" + ("\n".join(data["links"]) or "None found."))
+        show_data("🔗  LINKS\n\n" + ("\n".join(_no_url(l) for l in data["links"]) or "None found."))
 
     # ── HTML Section Viewers ──────────────────────────────────
     def view_header_section():
@@ -529,7 +632,7 @@ def show_scrape_dashboard(url):
                 photo = ImageTk.PhotoImage(img)
                 image_refs.append(photo)
                 tk.Label(cell, image=photo, bg="#2d2d4e").pack()
-                tk.Label(cell, text=truncate(img_url, 36), bg="#2d2d4e",
+                tk.Label(cell, text=truncate(_no_url(img_url), 36), bg="#2d2d4e",
                          fg=FG_LABEL, font=("Arial", 8), wraplength=180).pack(pady=(4,0))
             except Exception:
                 tk.Label(cell, text="Unsupported format", bg="#2d2d4e",

@@ -13,6 +13,23 @@ except ImportError:
     HAS_BROTLI = False
 
 try:
+    import brotlicffi as _brotlicffi
+    HAS_BROTLICFFI = True
+except ImportError:
+    HAS_BROTLICFFI = False
+
+def _brotli_decompress(raw):
+    """Try brotli then brotlicffi — returns decoded text or raises."""
+    if HAS_BROTLI:
+        try:
+            return brotli.decompress(raw).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+    if HAS_BROTLICFFI:
+        return _brotlicffi.decompress(raw).decode("utf-8", errors="replace")
+    raise RuntimeError("No brotli library available")
+
+try:
     from markdownify import markdownify as md
     HAS_MARKDOWNIFY = True
 except ImportError:
@@ -53,6 +70,18 @@ try:
     HAS_HTTPX = True
 except ImportError:
     HAS_HTTPX = False
+
+try:
+    import feedparser
+    HAS_FEEDPARSER = True
+except ImportError:
+    HAS_FEEDPARSER = False
+
+try:
+    import socks
+    HAS_SOCKS = True
+except ImportError:
+    HAS_SOCKS = False
 
 try:
     from fake_useragent import UserAgent
@@ -113,6 +142,42 @@ TIMEOUT     = 30
 MAX_RETRIES = 3
 
 # ─────────────────────────────────────────────────────────────
+# ROTATING COOKIE POOLS
+# Realistic browser cookie sets that make sessions look human.
+# ─────────────────────────────────────────────────────────────
+_COOKIE_POOLS = [
+    {"pref": "en-US", "timezone": "America/New_York",  "theme": "light"},
+    {"pref": "en-GB", "timezone": "Europe/London",     "theme": "dark"},
+    {"pref": "en-AU", "timezone": "Australia/Sydney",  "theme": "light"},
+    {"pref": "en-SG", "timezone": "Asia/Singapore",    "theme": "light"},
+]
+
+def _random_cookies():
+    pool = random.choice(_COOKIE_POOLS)
+    return {
+        "pref":         pool["pref"],
+        "tz":           pool["timezone"],
+        "theme":        pool["theme"],
+        "session_id":   "".join(random.choices("abcdef0123456789", k=32)),
+        "visitor_id":   str(random.randint(10**9, 10**10)),
+    }
+
+# ─────────────────────────────────────────────────────────────
+# JS-HEAVY PAGE DETECTION
+# Skip slow methods (requests/cloudscraper) for pages that
+# clearly need JavaScript rendering.
+# ─────────────────────────────────────────────────────────────
+def _needs_js(html):
+    """Return True if the page is mostly JS with little real content."""
+    if not html or len(html) < 500:
+        return True
+    soup = BeautifulSoup(html, "html.parser")
+    scripts = len(soup.find_all("script"))
+    text    = soup.get_text(strip=True)
+    # Lots of scripts, almost no text → JS-rendered app
+    return scripts > 10 and len(text) < 200
+
+# ─────────────────────────────────────────────────────────────
 def _failure(msg, status_code=0):
     return {"success": False, "message": msg, "status_code": status_code}
 
@@ -131,7 +196,17 @@ def _looks_blocked(html):
     if _is_binary_garbage(html):
         return True
     lower = html.lower()
-    return any(m in lower for m in BLOCKED_HTML_MARKERS)
+    if not any(m in lower for m in BLOCKED_HTML_MARKERS):
+        return False
+    # Marker found — only treat as blocked if page has very little real content.
+    # Real pages often embed "captcha" in form scripts without being bot walls.
+    soup  = BeautifulSoup(html, "html.parser")
+    text  = soup.get_text(strip=True)
+    paras = soup.find_all("p")
+    heads = soup.find_all(["h1","h2","h3"])
+    if len(text) > 1000 and (len(paras) > 3 or len(heads) > 2):
+        return False   # Has real content — not actually blocked
+    return True
 
 def _decompress_response(resp):
     """
@@ -144,33 +219,42 @@ def _decompress_response(resp):
 
     try:
         if "br" in encoding:
-            if HAS_BROTLI:
-                decoded = brotli.decompress(raw)
-                return decoded.decode("utf-8", errors="replace"), None
+            if HAS_BROTLI or HAS_BROTLICFFI:
+                try:
+                    return _brotli_decompress(raw), None
+                except Exception as exc:
+                    return None, f"Brotli decompression failed: {exc}"
             else:
-                # brotli package missing — try anyway with fallback
-                return None, (
-                    "Server sent Brotli-compressed response but the 'brotli' "
-                    "package is not installed. Run: pip install brotli"
-                )
+                return None, "Install brotli: pip install brotlicffi"
         if "gzip" in encoding:
-            decoded = gzip.decompress(raw)
-            return decoded.decode("utf-8", errors="replace"), None
+            try:
+                decoded = gzip.decompress(raw)
+                return decoded.decode("utf-8", errors="replace"), None
+            except Exception:
+                # Server lied about gzip — content is already plain text
+                text = resp.text
+                if not _is_binary_garbage(text):
+                    return text, None
         if "deflate" in encoding:
             try:
                 decoded = zlib.decompress(raw)
             except zlib.error:
-                decoded = zlib.decompress(raw, -zlib.MAX_WBITS)
+                try:
+                    decoded = zlib.decompress(raw, -zlib.MAX_WBITS)
+                except Exception:
+                    text = resp.text
+                    if not _is_binary_garbage(text):
+                        return text, None
+                    return None, "deflate decompression failed"
             return decoded.decode("utf-8", errors="replace"), None
 
         # No special encoding — requests already decoded it, but double-check
         text = resp.text
         if _is_binary_garbage(text):
-            # Last-ditch: try to decompress raw bytes as brotli even if header missing
-            if HAS_BROTLI:
+            # Last-ditch: try brotli even if header missing
+            if HAS_BROTLI or HAS_BROTLICFFI:
                 try:
-                    decoded = brotli.decompress(raw)
-                    return decoded.decode("utf-8", errors="replace"), None
+                    return _brotli_decompress(raw), None
                 except Exception:
                     pass
             return None, "Response looks like binary/compressed data but could not be decoded."
@@ -199,30 +283,30 @@ def _make_headers():
 # METHOD 1 — requests with rotating UA + proxy
 # ─────────────────────────────────────────────────────────────
 def _fetch_requests(url):
-    session = requests.Session()
+    session  = requests.Session()
     last_err = None
     for attempt in range(MAX_RETRIES):
         try:
             session.headers.update(_make_headers())
+            session.cookies.update(_random_cookies())   # rotate cookies
             proxies = _get_proxy()
             if attempt > 0:
-                time.sleep(random.uniform(1.5, 3.5))
-            # stream=False so .content is fully buffered for manual decompression
+                # Exponential backoff with jitter: 2s, 4s, 8s ...
+                backoff = (2 ** attempt) + random.uniform(0.5, 1.5)
+                time.sleep(backoff)
             resp = session.get(
-                url, timeout=TIMEOUT, allow_redirects=True,
-                proxies=proxies
+                url, timeout=TIMEOUT, allow_redirects=True, proxies=proxies
             )
             if resp.status_code in (429, 503) and attempt < MAX_RETRIES - 1:
-                time.sleep(3)
+                time.sleep((2 ** (attempt + 1)) + random.uniform(0, 1))
                 continue
             if resp.status_code == 200:
                 text, err = _decompress_response(resp)
                 if err:
                     last_err = err
-                    continue      # try next attempt or fall through to next method
-                # Patch .text so rest of pipeline works normally
-                resp._content    = text.encode("utf-8")
-                resp.encoding    = "utf-8"
+                    continue
+                resp._content = text.encode("utf-8")
+                resp.encoding = "utf-8"
                 if not _looks_blocked(resp.text):
                     return resp, None
             return resp, None
@@ -494,7 +578,119 @@ def _fetch_google_cache(url):
 
 
 # ─────────────────────────────────────────────────────────────
-# METHOD 8 — Wayback Machine (archive.org) fallback
+# METHOD 9 — RSS Feed Detection
+# Many sites expose RSS even when HTML scraping is blocked.
+# Checks common RSS paths and returns structured feed content.
+# ─────────────────────────────────────────────────────────────
+RSS_PATHS = [
+    "/feed", "/rss", "/feed.xml", "/rss.xml", "/atom.xml",
+    "/feeds/posts/default", "/blog/feed", "/news/feed",
+    "/index.xml", "/?feed=rss2",
+]
+
+def _fetch_rss(url):
+    if not HAS_FEEDPARSER:
+        return None, "feedparser not installed"
+    base = f"{urlparse(url).scheme}://{urlparse(url).netloc}"
+    for path in RSS_PATHS:
+        try:
+            feed_url = base + path
+            feed = feedparser.parse(feed_url)
+            if feed.bozo:
+                continue
+            entries = feed.entries
+            if not entries:
+                continue
+            # Build fake HTML from RSS entries so the rest of pipeline works
+            items_html = ""
+            for e in entries[:20]:
+                title   = getattr(e, "title",   "")
+                summary = getattr(e, "summary", "")
+                link    = getattr(e, "link",    "")
+                items_html += f"<article><h2>{title}</h2><p>{summary}</p><a href='{link}'>{link}</a></article>\n"
+            html = f"<html><head><title>{getattr(feed.feed,'title','RSS Feed')}</title></head><body>{items_html}</body></html>"
+            class R:
+                status_code = 200
+                text        = html
+            return R(), None
+        except Exception:
+            continue
+    return None, "No RSS feed found"
+
+
+# ─────────────────────────────────────────────────────────────
+# METHOD 10 — Sitemap Parser
+# /sitemap.xml is almost never blocked. Fetches the sitemap
+# and returns the first content page found in it.
+# ─────────────────────────────────────────────────────────────
+def _fetch_via_sitemap(url):
+    base = f"{urlparse(url).scheme}://{urlparse(url).netloc}"
+    try:
+        sitemap_resp = requests.get(
+            base + "/sitemap.xml",
+            headers=_make_headers(), timeout=15, allow_redirects=True
+        )
+        if sitemap_resp.status_code != 200:
+            return None, "No sitemap"
+        soup = BeautifulSoup(sitemap_resp.text, "xml")
+        locs = [t.text.strip() for t in soup.find_all("loc") if t.text.strip()]
+        if not locs:
+            return None, "Sitemap empty"
+        # Try to fetch a content page from the sitemap
+        target = next((l for l in locs if l.rstrip("/") != base.rstrip("/")), locs[0])
+        resp = requests.get(
+            target, headers=_make_headers(),
+            timeout=TIMEOUT, allow_redirects=True
+        )
+        if resp.status_code == 200 and not _looks_blocked(resp.text):
+            class R:
+                status_code = 200
+                text        = resp.text
+            return R(), None
+        return None, f"Sitemap page returned {resp.status_code}"
+    except Exception as e:
+        return None, str(e)
+
+
+# ─────────────────────────────────────────────────────────────
+# METHOD 11 — Tor Network
+# Routes through Tor (port 9050) for a completely different
+# IP. Requires Tor to be installed and running locally.
+# Install: brew install tor && brew services start tor
+# ─────────────────────────────────────────────────────────────
+def _fetch_tor(url):
+    try:
+        import socks, socket
+        # Quick check that Tor SOCKS5 proxy is reachable
+        test = socket.socket()
+        test.settimeout(3)
+        test.connect(("127.0.0.1", 9050))
+        test.close()
+    except Exception:
+        return None, "Tor not running (install: brew install tor && brew services start tor)"
+    try:
+        session = requests.Session()
+        session.proxies = {
+            "http":  "socks5h://127.0.0.1:9050",
+            "https": "socks5h://127.0.0.1:9050",
+        }
+        session.headers.update(_make_headers())
+        session.cookies.update(_random_cookies())
+        resp = session.get(url, timeout=TIMEOUT, allow_redirects=True)
+        if resp.status_code == 200:
+            text, err = _decompress_response(resp)
+            if not err and text and not _is_binary_garbage(text):
+                resp._content = text.encode("utf-8")
+                resp.encoding = "utf-8"
+                if not _looks_blocked(resp.text):
+                    return resp, None
+        return None, f"Tor: HTTP {resp.status_code}"
+    except Exception as e:
+        return None, f"Tor: {e}"
+
+
+# ─────────────────────────────────────────────────────────────
+# METHOD 12 — Wayback Machine (archive.org) fallback
 # ─────────────────────────────────────────────────────────────
 def _fetch_wayback(url):
     try:
@@ -535,76 +731,84 @@ def _fetch_wayback(url):
 # MAIN FETCHER — waterfall with non-headless in the chain
 # ─────────────────────────────────────────────────────────────
 def _get_page(url):
-    # Track the last real HTTP status code seen across all methods.
-    # e.g. if every method gets a 403, we store 403 — not 0.
     last_status_code = 0
 
-    # 1. requests (+ proxy if configured)
+    def _try(resp, tag):
+        nonlocal last_status_code
+        if resp:
+            last_status_code = getattr(resp, "status_code", last_status_code)
+            if not _looks_blocked(resp.text):
+                return resp, tag
+        return None, None
+
+    # ── Check RSS first — never blocked, instant ──────────────
+    r, _ = _fetch_rss(url)
+    if r:
+        return r, None, "rss-feed", 200
+
+    # 1. requests + cookie rotation + exponential backoff
     resp, err = _fetch_requests(url)
-    if resp:
-        last_status_code = getattr(resp, "status_code", last_status_code)
-    if resp and resp.status_code == 200 and not _looks_blocked(resp.text):
-        return resp, None, "requests", last_status_code
+    r, t = _try(resp, "requests")
+    if r and resp.status_code == 200: return r, None, t, last_status_code
 
-    # 2. cloudscraper (+ proxy)
-    resp2, err2 = _fetch_cloudscraper(url)
-    if resp2:
-        last_status_code = getattr(resp2, "status_code", last_status_code)
-    if resp2 and resp2.status_code == 200 and not _looks_blocked(resp2.text):
-        return resp2, None, "cloudscraper", last_status_code
+    # Skip slow JS-only methods if page clearly needs JS
+    skip_simple = resp and resp.status_code == 200 and _needs_js(resp.text)
 
-    # 3. playwright headless + stealth (+ proxy)
-    resp3, err3 = _fetch_playwright(url, headless=False)
-    if resp3:
-        last_status_code = getattr(resp3, "status_code", last_status_code)
-    if resp3 and not _looks_blocked(resp3.text):
-        return resp3, None, "playwright-stealth", last_status_code
+    # 2. cloudscraper
+    if not skip_simple:
+        resp2, _ = _fetch_cloudscraper(url)
+        r, t = _try(resp2, "cloudscraper")
+        if r and resp2.status_code == 200: return r, None, t, last_status_code
 
-    # 4. playwright NON-HEADLESS (real visible browser, very hard to detect)
-    resp4, err4 = _fetch_playwright_visible(url)
-    if resp4:
-        last_status_code = getattr(resp4, "status_code", last_status_code)
-    if resp4 and not _looks_blocked(resp4.text):
-        return resp4, None, "playwright-visible", last_status_code
+    # 3. Tor (different IP entirely)
+    resp3, _ = _fetch_tor(url)
+    r, t = _try(resp3, "tor")
+    if r: return r, None, t, last_status_code
 
-    # 5. undetected chrome (non-headless by default)
-    resp5, err5 = _fetch_uc(url)
-    if resp5:
-        last_status_code = getattr(resp5, "status_code", last_status_code)
-    if resp5 and not _looks_blocked(resp5.text):
-        return resp5, None, "undetected-chrome", last_status_code
+    # 4. curl_cffi — TLS fingerprint impersonation
+    resp4, _ = _fetch_curl_cffi(url)
+    r, t = _try(resp4, "curl-cffi")
+    if r: return r, None, t, last_status_code
 
-    # 6. curl_cffi — TLS fingerprint impersonation (defeats JA3/JA4 checks)
-    resp6, err6 = _fetch_curl_cffi(url)
-    if resp6:
-        last_status_code = getattr(resp6, "status_code", last_status_code)
-    if resp6 and not _looks_blocked(resp6.text):
-        return resp6, None, "curl-cffi", last_status_code
+    # 5. httpx HTTP/2
+    resp5, _ = _fetch_httpx(url)
+    r, t = _try(resp5, "httpx-http2")
+    if r: return r, None, t, last_status_code
 
-    # 7. httpx with HTTP/2
-    resp7, err7 = _fetch_httpx(url)
-    if resp7:
-        last_status_code = getattr(resp7, "status_code", last_status_code)
-    if resp7 and not _looks_blocked(resp7.text):
-        return resp7, None, "httpx-http2", last_status_code
+    # 6. playwright headless + stealth
+    resp6, _ = _fetch_playwright(url, headless=False)
+    r, t = _try(resp6, "playwright-stealth")
+    if r: return r, None, t, last_status_code
 
-    # 8. Google Cache snapshot
-    resp8, err8 = _fetch_google_cache(url)
-    if resp8:
-        last_status_code = getattr(resp8, "status_code", last_status_code)
-    if resp8 and not _looks_blocked(resp8.text):
-        return resp8, None, "google-cache", last_status_code
+    # 7. playwright visible
+    resp7, _ = _fetch_playwright_visible(url)
+    r, t = _try(resp7, "playwright-visible")
+    if r: return r, None, t, last_status_code
 
-    # 9. Wayback Machine — last resort
-    resp9, timestamp, err9 = _fetch_wayback(url)
-    if resp9:
-        last_status_code = getattr(resp9, "status_code", last_status_code)
-    if resp9 and not _looks_blocked(resp9.text):
-        method_label = f"wayback-machine ({timestamp[:8] if timestamp and timestamp != 'unknown' else 'cached'})"
-        return resp9, None, method_label, last_status_code
+    # 8. undetected chrome
+    resp8, _ = _fetch_uc(url)
+    r, t = _try(resp8, "undetected-chrome")
+    if r: return r, None, t, last_status_code
+
+    # 9. Sitemap parser
+    resp9, _ = _fetch_via_sitemap(url)
+    r, t = _try(resp9, "sitemap")
+    if r: return r, None, t, last_status_code
+
+    # 10. Google Cache
+    resp10, _ = _fetch_google_cache(url)
+    r, t = _try(resp10, "google-cache")
+    if r: return r, None, t, last_status_code
+
+    # 11. Wayback Machine — last resort
+    resp11, timestamp, _ = _fetch_wayback(url)
+    r, t = _try(resp11, "wayback")
+    if r:
+        label = f"wayback-machine ({timestamp[:8] if timestamp and timestamp != 'unknown' else 'cached'})"
+        return r, None, label, last_status_code
 
     return None, (
-        "All 9 methods failed including Google Cache and Wayback Machine.\n"
+        "All 11 methods failed including RSS, Tor, Google Cache, and Wayback Machine.\n"
         "The site may be behind a login wall, never indexed, or your "
         "network is blocking outbound requests."
     ), "blocked", last_status_code
