@@ -5,3 +5,5 @@ __pycache__/
 *.pyo
 downloads/
 .DS_Store
+.claude/
+scraped_citations.xlsx

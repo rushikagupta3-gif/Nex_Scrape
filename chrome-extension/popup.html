@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NexScrape</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 340px;
+      background: #080810;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
+      font-size: 13px;
+    }
+
+    .header {
+      background: linear-gradient(135deg, #7c3aed, #6d28d9);
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .header h1 { font-size: 1rem; font-weight: 700; color: #fff; }
+    .header p  { font-size: 0.72rem; color: rgba(255,255,255,0.7); margin-top: 2px; }
+
+    .body { padding: 16px; }
+
+    /* Auth section */
+    #auth-section input {
+      width: 100%;
+      background: #0f0f1e;
+      border: 1.5px solid #2a2a45;
+      border-radius: 8px;
+      color: #f1f5f9;
+      padding: 9px 12px;
+      font-size: 0.82rem;
+      margin-bottom: 8px;
+      outline: none;
+    }
+    #auth-section input:focus { border-color: #7c3aed; }
+
+    .btn {
+      width: 100%;
+      background: linear-gradient(135deg, #7c3aed, #6d28d9);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.2s;
+    }
+    .btn:hover { opacity: 0.9; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-secondary {
+      background: rgba(124,58,237,0.1);
+      border: 1px solid rgba(124,58,237,0.3);
+      color: #a78bfa;
+      margin-top: 8px;
+    }
+
+    /* Scrape section */
+    #scrape-section { display: none; }
+
+    .url-bar {
+      background: #0f0f1e;
+      border: 1.5px solid #2a2a45;
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 0.76rem;
+      color: #64748b;
+      margin-bottom: 12px;
+      word-break: break-all;
+      line-height: 1.4;
+    }
+
+    .user-badge {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .user-badge span { color: #a78bfa; font-size: 0.78rem; font-weight: 600; }
+    .logout-btn {
+      background: none;
+      border: 1px solid #2a2a45;
+      color: #64748b;
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 0.72rem;
+      cursor: pointer;
+    }
+
+    /* Result */
+    #result-section {
+      margin-top: 12px;
+      background: #0f0f1e;
+      border: 1.5px solid #2a2a45;
+      border-radius: 10px;
+      padding: 12px;
+      display: none;
+    }
+    .result-title { color: #e2e8f0; font-weight: 600; font-size: 0.84rem; margin-bottom: 8px; }
+    .result-stat {
+      display: flex;
+      justify-content: space-between;
+      padding: 5px 0;
+      border-bottom: 1px solid #1a1a2e;
+      font-size: 0.78rem;
+    }
+    .result-stat:last-child { border-bottom: none; }
+    .stat-label { color: #64748b; }
+    .stat-val   { color: #a78bfa; font-weight: 600; }
+    .success-badge {
+      display: inline-block;
+      background: rgba(16,185,129,0.15);
+      color: #10b981;
+      border-radius: 99px;
+      padding: 2px 10px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .fail-badge {
+      display: inline-block;
+      background: rgba(239,68,68,0.15);
+      color: #ef4444;
+      border-radius: 99px;
+      padding: 2px 10px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+
+    .status-msg {
+      text-align: center;
+      padding: 8px;
+      font-size: 0.78rem;
+      border-radius: 6px;
+      margin-top: 8px;
+    }
+    .status-error   { background: rgba(239,68,68,0.1); color: #ef4444; }
+    .status-success { background: rgba(16,185,129,0.1); color: #10b981; }
+
+    .spinner {
+      display: inline-block;
+      width: 14px; height: 14px;
+      border: 2px solid rgba(255,255,255,0.3);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .api-url-row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 12px;
+      align-items: center;
+    }
+    .api-url-row label { color: #64748b; font-size: 0.74rem; white-space: nowrap; }
+    .api-url-row input {
+      flex: 1;
+      background: #0f0f1e;
+      border: 1px solid #2a2a45;
+      border-radius: 6px;
+      color: #e2e8f0;
+      padding: 5px 8px;
+      font-size: 0.74rem;
+      outline: none;
+    }
+  </style>
+</head>
+<body>
+
+<div class="header">
+  <div>
+    <h1>🕷️ NexScrape</h1>
+    <p>16 scraping methods · MongoDB storage</p>
+  </div>
+</div>
+
+<div class="body">
+
+  <!-- Auth Section -->
+  <div id="auth-section">
+    <div class="api-url-row">
+      <label>API:</label>
+      <input type="text" id="api-url" value="http://localhost:8000" placeholder="http://localhost:8000">
+    </div>
+    <input type="text"     id="username" placeholder="Username">
+    <input type="password" id="password" placeholder="Password">
+    <button class="btn" id="login-btn">Sign In</button>
+    <div id="auth-error" class="status-msg status-error" style="display:none;"></div>
+  </div>
+
+  <!-- Scrape Section -->
+  <div id="scrape-section">
+    <div class="user-badge">
+      <span id="username-display">👤 user</span>
+      <button class="logout-btn" id="logout-btn">Sign out</button>
+    </div>
+
+    <div class="url-bar" id="current-url">Loading current page...</div>
+
+    <button class="btn" id="scrape-btn">Scrape This Page</button>
+    <button class="btn btn-secondary" id="open-app-btn">Open NexScrape App</button>
+
+    <div id="result-section">
+      <div id="result-badge"></div>
+      <div class="result-title" id="result-title"></div>
+      <div class="result-stat">
+        <span class="stat-label">Method</span>
+        <span class="stat-val" id="res-method">—</span>
+      </div>
+      <div class="result-stat">
+        <span class="stat-label">Headings</span>
+        <span class="stat-val" id="res-headings">—</span>
+      </div>
+      <div class="result-stat">
+        <span class="stat-label">Paragraphs</span>
+        <span class="stat-val" id="res-paras">—</span>
+      </div>
+      <div class="result-stat">
+        <span class="stat-label">Links</span>
+        <span class="stat-val" id="res-links">—</span>
+      </div>
+      <div class="result-stat">
+        <span class="stat-label">Emails found</span>
+        <span class="stat-val" id="res-emails">—</span>
+      </div>
+    </div>
+
+    <div id="scrape-status" class="status-msg" style="display:none;"></div>
+  </div>
+
+</div>
+
+<script src="popup.js"></script>
+</body>
+</html>

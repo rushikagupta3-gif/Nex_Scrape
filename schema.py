@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 def create_scraped_document(data):
     success = data.get("success", False)
@@ -37,5 +37,5 @@ def create_scraped_document(data):
         "markdown": data.get("markdown"),
 
         # ── Timestamps ───────────────────────────────────────
-        "scraped_at": datetime.utcnow(),
+        "scraped_at": datetime.now(timezone.utc),
     }

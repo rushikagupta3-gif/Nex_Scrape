@@ -1,0 +1,16 @@
+[theme]
+base = "dark"
+primaryColor = "#7c3aed"
+backgroundColor = "#080810"
+secondaryBackgroundColor = "#0f0f1e"
+textColor = "#e2e8f0"
+font = "sans serif"
+
+[server]
+headless = true
+
+[client]
+# Don't leak Python tracebacks/file paths to the browser on a crash — the
+# full error still goes to the terminal running `streamlit run`, this only
+# controls what a visitor sees.
+showErrorDetails = "none"

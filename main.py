@@ -6,6 +6,7 @@ import re
 import threading
 from db import scraped_collection
 from schema import create_scraped_document
+from urllib.parse import urlparse
 
 # ── Colours ───────────────────────────────────────────────────────────────────
 BG           = "#1a1a2e"
@@ -164,7 +165,7 @@ def show_login():
                      font=("Arial", 9), cursor="hand2")
         l.bind("<Button-1>", lambda e: cmd())
         return l
-    lnk(links, "Forgot password?", show_forgot).pack(side="left")
+    lnk(links, "Change password",  show_forgot).pack(side="left")
     lnk(links, "Create account",   show_register).pack(side="right")
     def do_login():
         un, pw = u.get().strip(), p.get()
@@ -682,10 +683,6 @@ def show_scrape_dashboard(url):
             f.write(data.get("markdown", ""))
         show_data(f"✅  Markdown saved!\n\nFile: {fn}")
 
-    def urlparse(u):
-        from urllib.parse import urlparse as _up
-        return _up(u)
-
     # ─────────────────────────────────────────────────────────
     # ACTION BUTTONS GRID
     # Row layout:
@@ -766,8 +763,6 @@ def show_register():
             messagebox.showwarning("Missing fields", "Please fill all fields."); return
         if pw != cpw:
             messagebox.showerror("Error", "Passwords do not match!"); return
-        if len(pw) < 6:
-            messagebox.showwarning("Weak password", "Min 6 characters."); return
         ok, msg = register_user(un, pw)
         messagebox.showinfo("Success", msg) if ok else messagebox.showerror("Error", msg)
         if ok: show_login()
@@ -775,27 +770,29 @@ def show_register():
     divider(frame)
     button(frame, "← Back to Login", show_login, bg=BTN_NEUTRAL, top_pad=2)
 
-# ── Screen: Forgot Password ───────────────────────────────────────────────────
+# ── Screen: Change Password ────────────────────────────────────────────────────
+# Requires the current password — there's no email/SMS verification in this
+# app, so an anonymous reset would let anyone take over an account just by
+# knowing its username.
 def show_forgot():
     clear_frame()
     frame = tk.Frame(root, bg=BG, padx=44, pady=10)
     frame.pack(expand=True, fill="both")
-    title_block(frame, "🔐  Reset Password", "Enter username and new password")
-    label(frame, "Username");             u  = entry(frame)
-    label(frame, "New password");         p  = entry(frame, show="•")
-    label(frame, "Confirm new password"); cp = entry(frame, show="•")
+    title_block(frame, "🔐  Change Password", "Enter your username, current password, and new password")
+    label(frame, "Username");             u   = entry(frame)
+    label(frame, "Current password");     op  = entry(frame, show="•")
+    label(frame, "New password");         p   = entry(frame, show="•")
+    label(frame, "Confirm new password"); cp  = entry(frame, show="•")
     def do():
-        un, pw, cpw = u.get().strip(), p.get(), cp.get()
-        if not un or not pw:
+        un, old_pw, pw, cpw = u.get().strip(), op.get(), p.get(), cp.get()
+        if not un or not old_pw or not pw:
             messagebox.showwarning("Missing fields", "Please fill all fields."); return
         if pw != cpw:
             messagebox.showerror("Error", "Passwords do not match!"); return
-        if len(pw) < 6:
-            messagebox.showwarning("Weak password", "Min 6 characters."); return
-        ok, msg = reset_password(un, pw)
+        ok, msg = reset_password(un, old_pw, pw)
         messagebox.showinfo("Success", msg) if ok else messagebox.showerror("Error", msg)
         if ok: show_login()
-    button(frame, "Reset Password", do, top_pad=10)
+    button(frame, "Change Password", do, top_pad=10)
     divider(frame)
     button(frame, "← Back to Login", show_login, bg=BTN_NEUTRAL, top_pad=2)
 

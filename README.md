@@ -8,15 +8,34 @@ Built with Python, Tkinter, FastAPI, and MongoDB.
 ## Features
 
 - **Auth** — Register, login, reset password with bcrypt-hashed passwords stored in MongoDB
-- **Multi-method scraper** — 6 fallback methods tried in order until one succeeds:
+- **Multi-method scraper** — 19 fallback techniques tried in order until one succeeds
+  (see `scraper.py`'s `METHOD_REGISTRY` for the single source of truth this count is
+  generated from). Reddit's own JSON API and RSS-feed detection are tried first when
+  applicable, then:
   1. `requests` with rotating User-Agent + proxy support
-  2. `cloudscraper` — bypasses basic Cloudflare JS challenges
-  3. `playwright` (headless) with stealth patches
-  4. `playwright` (visible browser) — harder to fingerprint
-  5. `undetected-chromedriver` — full Chrome, non-headless
-  6. **Wayback Machine** — fetches archived snapshots as last resort
+  2. `curl-cffi` — TLS fingerprint impersonation
+  3. `cloudscraper` — bypasses basic Cloudflare JS challenges
+  4. `httpx` — HTTP/2
+  5. Mobile User-Agent
+  6. Jina.ai reader
+  7. `playwright` (headless) with stealth patches
+  8. `undetected-chromedriver` — full Chrome, non-headless
+  9. Tor network
+  10. Retry-After–aware requests
+  11. Sitemap parser
+  12. Googlebot User-Agent — many sites allowlist crawlers for SEO
+  13. Bing Cache
+  14. Archive.today
+  15. Google AMP Cache
+  16. **Wayback Machine** — fetches archived snapshots as last resort
+
+  `playwright` (visible browser) is also available and used when a domain's
+  cached "best method" calls for it, bringing the total to 19.
 - **HTML section parsing** — extracts `<header>`, `<main>`, and `<footer>` separately
+- **Web dashboard** — Streamlit app with auth, analytics, scheduling, webhooks, and a
+  no-code visual builder (`app.py`)
 - **Desktop GUI** — dark-themed Tkinter app with live progress bar and log stream
+- **Chrome extension** — scrape directly from the browser
 - **REST API** — FastAPI endpoints for scraping and retrieving results programmatically
 - **MongoDB** — stores every scrape result (success or failure) with metadata
 
