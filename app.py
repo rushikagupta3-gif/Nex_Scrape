@@ -1701,7 +1701,7 @@ print(resp.json())''', language="python")
                 } for d in docs], indent=2).encode()
                 st.download_button("Export Search Results (JSON)", export_data,
                     f"nexscrape_search_{search_query or 'all'}.json", "application/json",
-                    width='stretch')
+                    )
         else:
             st.markdown("<p style='color:#374151;font-size:0.82rem;text-align:center;padding:16px 0;'>No results found</p>", unsafe_allow_html=True)
 
@@ -1928,7 +1928,7 @@ print(resp.json())''', language="python")
                             for idx, img in enumerate(imgs[:9]):
                                 with cols[idx%3]:
                                     try: st.image(img, use_container_width=True)
-                                    except: st.caption(img[-28:])
+                                    except Exception: st.caption(img[-28:])
                         else: st.info("No images found.")
                     with t5:
                         emails = data.get("emails", [])
@@ -1980,7 +1980,7 @@ print(resp.json())''', language="python")
                                         data=ss_bytes,
                                         file_name=f"screenshot_{url_for_ss.split('//')[1][:30].replace('/','_')}.png",
                                         mime="image/png",
-                                        width='stretch',
+                                        
                                     )
                                 else:
                                     st.warning("Screenshot failed — site may be blocking headless browsers.")
@@ -2004,7 +2004,7 @@ print(resp.json())''', language="python")
                                 data=full.encode("utf-8"),
                                 file_name=f"{url_slug}.html",
                                 mime="text/html",
-                                width='stretch',
+                                
                             )
                         else:
                             st.info("No full HTML available.")
